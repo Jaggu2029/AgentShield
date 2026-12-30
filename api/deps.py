@@ -1,7 +1,7 @@
 """Shared FastAPI dependencies for Clerk authentication, RBAC, and audit logging.
 
 Clerk is the single source of truth for user identity, profile data, and roles
-(`publicMetadata.role`). SQLite is used only for audit logs.
+(`publicMetadata.role`). SQLite stores audit logs and encrypted Gmail OAuth credentials.
 """
 from __future__ import annotations
 

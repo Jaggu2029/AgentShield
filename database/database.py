@@ -1,14 +1,15 @@
-"""SQLite audit-log database for AgentShield.
+"""SQLite persistence for AgentShield audit logs and encrypted Gmail credentials.
 
 Architecture decision:
 - Clerk is the single source of truth for user identity, profile info, and roles.
-- SQLite is used ONLY for immutable security audit logs (`audit_logs` table),
-  storing each verified Clerk user ID directly in `user_id`.
+- SQLite stores immutable security audit logs, one-time Gmail OAuth states, and
+  encrypted per-user Gmail refresh tokens. Email message contents are never stored.
 
 All queries use parameterized SQLite statements to prevent SQL injection.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -82,7 +83,7 @@ class Database:
             self._memory_conn = None
 
     def init_schema(self) -> None:
-        """Create ONLY the `audit_logs` table and its indexes."""
+        """Create audit-log and Gmail OAuth credential tables."""
         with self._connection() as conn:
             conn.execute(
                 """
@@ -117,6 +118,93 @@ class Database:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_audit_logs_event_type ON audit_logs (event_type)"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS gmail_oauth_states (
+                    state_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS gmail_connections (
+                    user_id TEXT PRIMARY KEY,
+                    email_address TEXT NOT NULL,
+                    encrypted_refresh_token TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+
+    def create_gmail_oauth_state(self, state: str, user_id: str, expires_at: int) -> None:
+        """Store only a hash of a one-time OAuth state token."""
+        state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
+        with self._connection() as conn:
+            conn.execute(
+                "DELETE FROM gmail_oauth_states WHERE expires_at <= ?",
+                (int(datetime.now(timezone.utc).timestamp()),),
+            )
+            conn.execute(
+                "INSERT INTO gmail_oauth_states (state_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                (state_hash, user_id, expires_at),
+            )
+
+    def consume_gmail_oauth_state(self, state: str, now: int) -> str | None:
+        """Validate and remove a single-use OAuth state token."""
+        state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT user_id, expires_at FROM gmail_oauth_states WHERE state_hash = ?",
+                (state_hash,),
+            ).fetchone()
+            conn.execute(
+                "DELETE FROM gmail_oauth_states WHERE state_hash = ?",
+                (state_hash,),
+            )
+        if row is None or int(row["expires_at"]) <= now:
+            return None
+        return str(row["user_id"])
+
+    def save_gmail_connection(
+        self, user_id: str, email_address: str, encrypted_refresh_token: str
+    ) -> None:
+        """Upsert an encrypted Gmail refresh token for a verified Clerk user."""
+        now = _utc_now_iso()
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO gmail_connections
+                    (user_id, email_address, encrypted_refresh_token, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    email_address = excluded.email_address,
+                    encrypted_refresh_token = excluded.encrypted_refresh_token,
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, email_address, encrypted_refresh_token, now, now),
+            )
+
+    def get_gmail_connection(self, user_id: str) -> dict[str, str] | None:
+        """Return a user's encrypted Gmail connection, if present."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT email_address, encrypted_refresh_token
+                FROM gmail_connections WHERE user_id = ?
+                """,
+                (user_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_gmail_connection(self, user_id: str) -> bool:
+        """Remove a user's stored Gmail connection."""
+        with self._connection() as conn:
+            cursor = conn.execute("DELETE FROM gmail_connections WHERE user_id = ?", (user_id,))
+        return cursor.rowcount > 0
 
     def list_tables(self) -> list[str]:
         """Return table names in this SQLite database (useful for verification/tests)."""

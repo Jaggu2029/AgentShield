@@ -5,7 +5,7 @@ AgentShield protects tool-calling AI agents against prompt injection, data exfil
 ## Authoritative Architecture Decision
 
 - **Clerk** is the **single source of truth** for user identity, profile data, authentication, sessions, and roles (`Employee`, `Manager`, `Admin` stored strictly in backend-controlled `publicMetadata.role`).
-- **SQLite** (`agentshield.db`) is used **only for immutable security audit logs** (`audit_logs` table), storing each verified Clerk user ID directly in `user_id`. There is **no** SQLite `users` table.
+- **SQLite** (`agentshield.db`) stores immutable security audit logs, one-time Gmail OAuth states, and encrypted per-user Gmail refresh tokens. It does not contain a `users` table or email message content.
 
 > The original offline 6-scenario CLI demo (`python main.py`) remains completely intact.
 
@@ -24,7 +24,8 @@ FastAPI Backend (api_server.py)
    ├── Existing AI Agent & Tools                (agent.py + tools.py)
    ├── Existing Middleware                      (agentshield/interceptor.py, policy_engine.py,
    │                                             provenance.py, sensitivity.py)
-   └── SQLite Audit Logger (audit_logs ONLY)    (agentshield/audit/audit_logger.py + database/database.py)
+   ├── Gmail OAuth + read-only Gmail API         (agentshield/gmail.py + api/gmail_routes.py)
+   └── SQLite audit + encrypted Gmail tokens     (agentshield/audit/audit_logger.py + database/database.py)
 ```
 
 ## 2. How Each Piece Works
@@ -36,6 +37,8 @@ FastAPI Backend (api_server.py)
 - **How AgentShield enforces permissions:** `ClerkAuthAdapter` plugs directly into the existing `AgentShieldInterceptor`. The trusted `UserContext` is passed separately from LLM-generated arguments so the AI agent can never override the user's identity or role.
 - **How tool calls are intercepted:** Every proposed tool call is evaluated before execution and returns `ALLOW`, `BLOCK`, or `REVIEW`. Only `ALLOW` runs the tool. `REVIEW` pauses without executing.
 - **How audit logs are stored & accessed:** Authentication, authorization, screening, and tool decisions are appended to SQLite `audit_logs` with `user_id` set to the verified Clerk user ID, and passwords, bearer tokens, JWTs, API keys, and detected secrets redacted. Admins view all logs; Employees/Managers view only their own.
+- **How Gmail is connected:** Each signed-in user grants Google read-only Gmail access using OAuth. Refresh tokens are encrypted at rest with `GMAIL_TOKEN_ENCRYPTION_KEY`; only message IDs and screening metadata are audited, not message content.
+- **How email is processed:** The user chooses an inbox message. AgentShield screens it with deterministic and semantic checks; suspicious, non-LOW-risk, or incomplete results are never sent to the AI. On user confirmation, the backend fetches and screens it again, then asks the configured Gemini model for a summary with no tools enabled and explicit untrusted-data instructions.
 
 ---
 
@@ -70,6 +73,10 @@ FRONTEND_ORIGIN=http://localhost:5173
 DATABASE_PATH=agentshield.db
 INITIAL_ADMIN_CLERK_USER_ID=
 GEMINI_API_KEY=
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_REDIRECT_URI=http://localhost:8000/api/gmail/oauth/callback
+GMAIL_TOKEN_ENCRYPTION_KEY=
 ```
 
 Edit **`AgentShield/frontend/.env.local`**:
@@ -79,6 +86,14 @@ VITE_API_BASE_URL=http://localhost:8000
 ```
 
 > Leave `GEMINI_API_KEY` blank if you want to test the web UI in safe offline simulated-tool mode. Clerk authentication does not depend on Gemini.
+
+To enable Gmail, create a Google Cloud OAuth **Web application**, enable the Gmail API, register `http://localhost:8000/api/gmail/oauth/callback` as an authorized redirect URI, and set its client ID and secret above. Generate an encryption key and keep it stable and secret (losing it requires users to reconnect):
+
+```powershell
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Paste that output into `GMAIL_TOKEN_ENCRYPTION_KEY`. Email screening and AI processing require a configured Gemini API key; processing is denied if screening is incomplete.
 
 ---
 
@@ -148,6 +163,12 @@ There is no public endpoint allowing users to promote themselves.
 | `GET` | `/api/audit-logs` | Authenticated | Admin sees all; Employee/Manager sees own only |
 | `GET` | `/api/auth/users` | Admin only | List users directly from Clerk Backend API |
 | `PATCH` | `/api/auth/users/{clerk_user_id}/role` | Admin only | Update another user's Clerk `publicMetadata.role` (cannot self-modify) |
+| `GET` | `/api/gmail/status` | Authenticated | Check the caller's Gmail connection |
+| `POST` | `/api/gmail/connect` | Authenticated | Start Google OAuth with read-only Gmail scope |
+| `GET` | `/api/gmail/messages` | Authenticated | List recent inbox messages |
+| `POST` | `/api/gmail/messages/{id}/screen` | Authenticated | Fetch and screen a selected email |
+| `POST` | `/api/gmail/messages/{id}/process` | Authenticated | Re-screen, then summarize with Gemini only when safe |
+| `DELETE` | `/api/gmail/connection` | Authenticated | Remove the caller's locally stored Gmail connection |
 
 ---
 

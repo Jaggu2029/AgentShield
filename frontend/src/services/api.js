@@ -97,3 +97,33 @@ export function togglePolicyRule(token, ruleId, enabled) {
   });
 }
 
+export function fetchGmailStatus(token) {
+  return apiRequest("/api/gmail/status", { token });
+}
+
+export function startGmailConnect(token) {
+  return apiRequest("/api/gmail/connect", { method: "POST", token });
+}
+
+export function disconnectGmail(token) {
+  return apiRequest("/api/gmail/connection", { method: "DELETE", token });
+}
+
+export function fetchGmailMessages(token) {
+  return apiRequest("/api/gmail/messages", { token });
+}
+
+export function screenGmailMessage(token, messageId) {
+  return apiRequest(`/api/gmail/messages/${encodeURIComponent(messageId)}/screen`, {
+    method: "POST",
+    token,
+  });
+}
+
+export function processGmailMessage(token, messageId) {
+  return apiRequest(`/api/gmail/messages/${encodeURIComponent(messageId)}/process`, {
+    method: "POST",
+    token,
+  });
+}
+

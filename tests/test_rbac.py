@@ -79,9 +79,13 @@ def _make_rbac():
     return store, clerk_auth, rm, adapter
 
 
-def test_sqlite_contains_only_audit_logs_table():
+def test_sqlite_contains_audit_and_gmail_tables():
     db = Database(db_path=":memory:")
-    assert db.list_tables() == ["audit_logs"]
+    assert db.list_tables() == [
+        "audit_logs",
+        "gmail_connections",
+        "gmail_oauth_states",
+    ]
 
 
 def test_new_user_receives_employee_in_clerk_public_metadata_idempotently():

@@ -129,7 +129,11 @@ def _make_fake_ai_client(tool_calls_sequence: list[tuple[str, dict]]):
 
 def test_health_and_unauthenticated_requests_rejected(monkeypatch):
     client, app, _ = _build_test_client(monkeypatch)
-    assert app.state.services.db.list_tables() == ["audit_logs"]
+    assert app.state.services.db.list_tables() == [
+        "audit_logs",
+        "gmail_connections",
+        "gmail_oauth_states",
+    ]
     assert client.get("/api/health").status_code == 200
     assert client.get("/api/auth/me").status_code == 401
     assert client.post("/api/agent/chat", json={"prompt": "Read notes.txt"}).status_code == 401

@@ -25,6 +25,7 @@ from api.agent_routes import router as agent_router
 from api.audit_routes import router as audit_router
 from api.auth_routes import router as auth_router
 from api.deps import AppServices
+from api.gmail_routes import router as gmail_router
 from api.policy_routes import router as policy_router
 from database.database import Database
 
@@ -52,7 +53,7 @@ def create_app(
         title="AgentShield API",
         description=(
             "Clerk-authenticated backend where Clerk owns identity/roles and "
-            "SQLite stores immutable security audit logs."
+            "SQLite stores security audit logs and encrypted per-user Gmail credentials."
         ),
         version="1.1.0",
     )
@@ -62,11 +63,11 @@ def create_app(
         CORSMiddleware,
         allow_origins=origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
 
-    db = Database(db_path=db_path)  # audit_logs table only
+    db = Database(db_path=db_path)
     clerk_auth = authenticator or ClerkAuthenticator()
     role_manager = RoleManager(clerk_auth)
     auth_adapter = ClerkAuthAdapter(clerk_auth, role_manager=role_manager)
@@ -92,6 +93,14 @@ def create_app(
             "service": "AgentShield API",
             "clerk_configured": bool(clerk_auth.secret_key),
             "gemini_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+            "gmail_configured": all(
+                os.getenv(name, "").strip()
+                for name in (
+                    "GOOGLE_CLIENT_ID",
+                    "GOOGLE_CLIENT_SECRET",
+                    "GMAIL_TOKEN_ENCRYPTION_KEY",
+                )
+            ),
             "gemini_model": os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip(),
         }
 
@@ -99,6 +108,7 @@ def create_app(
     app.include_router(agent_router)
     app.include_router(audit_router)
     app.include_router(policy_router)
+    app.include_router(gmail_router)
     return app
 
 

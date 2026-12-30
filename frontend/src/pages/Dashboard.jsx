@@ -1,7 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth, useUser } from "@clerk/react";
-import { sendAgentPrompt } from "../services/api";
+import {
+  disconnectGmail,
+  fetchGmailMessages,
+  fetchGmailStatus,
+  processGmailMessage,
+  screenGmailMessage,
+  sendAgentPrompt,
+  startGmailConnect,
+} from "../services/api";
 
 const SAMPLE_PROMPTS = [
   "Read notes.txt",
@@ -27,6 +35,124 @@ export default function Dashboard({ backendUser, appPermissions, authError }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+  const [gmailStatus, setGmailStatus] = useState(null);
+  const [gmailMessages, setGmailMessages] = useState([]);
+  const [selectedEmail, setSelectedEmail] = useState(null);
+  const [gmailResult, setGmailResult] = useState(null);
+  const [gmailBusy, setGmailBusy] = useState(false);
+  const [gmailError, setGmailError] = useState("");
+  const [gmailNotice, setGmailNotice] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    async function loadGmailStatus() {
+      try {
+        const token = await getToken();
+        const status = await fetchGmailStatus(token);
+        if (active) setGmailStatus(status);
+      } catch (err) {
+        if (active) setGmailError(err.message || "Could not load Gmail connection status.");
+      }
+
+      const callbackResult = new URLSearchParams(window.location.search).get("gmail");
+      if (active && callbackResult) {
+        const notices = {
+          connected: "Gmail was connected successfully.",
+          cancelled: "Gmail connection was cancelled.",
+          invalid_state: "Gmail connection expired or could not be verified. Try again.",
+          error: "Gmail could not be connected. Check the backend OAuth configuration.",
+        };
+        setGmailNotice(notices[callbackResult] || "");
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+    }
+    loadGmailStatus();
+    return () => {
+      active = false;
+    };
+  }, [getToken]);
+
+  async function handleConnectGmail() {
+    setGmailBusy(true);
+    setGmailError("");
+    try {
+      const token = await getToken();
+      const data = await startGmailConnect(token);
+      window.location.assign(data.authorization_url);
+    } catch (err) {
+      setGmailError(err.message || "Could not start Google authorization.");
+      setGmailBusy(false);
+    }
+  }
+
+  async function handleLoadGmailMessages() {
+    setGmailBusy(true);
+    setGmailError("");
+    setSelectedEmail(null);
+    setGmailResult(null);
+    try {
+      const token = await getToken();
+      const data = await fetchGmailMessages(token);
+      setGmailMessages(data.messages || []);
+    } catch (err) {
+      setGmailError(err.message || "Could not load Gmail inbox.");
+    } finally {
+      setGmailBusy(false);
+    }
+  }
+
+  async function handleScreenEmail(message) {
+    setGmailBusy(true);
+    setGmailError("");
+    setGmailResult(null);
+    try {
+      const token = await getToken();
+      const data = await screenGmailMessage(token, message.id);
+      setSelectedEmail(data);
+    } catch (err) {
+      setGmailError(err.message || "Could not screen the selected email.");
+    } finally {
+      setGmailBusy(false);
+    }
+  }
+
+  async function handleProcessEmail() {
+    if (!selectedEmail || !selectedEmail.safe_to_process) return;
+    setGmailBusy(true);
+    setGmailError("");
+    setGmailResult(null);
+    try {
+      const token = await getToken();
+      const data = await processGmailMessage(token, selectedEmail.message.id);
+      setGmailResult(data);
+      if (!data.processed) {
+        setSelectedEmail((current) =>
+          current ? { ...current, safe_to_process: false, screening: data.screening } : current
+        );
+      }
+    } catch (err) {
+      setGmailError(err.message || "Could not process the screened email.");
+    } finally {
+      setGmailBusy(false);
+    }
+  }
+
+  async function handleDisconnectGmail() {
+    setGmailBusy(true);
+    setGmailError("");
+    try {
+      const token = await getToken();
+      await disconnectGmail(token);
+      setGmailStatus({ connected: false, email: null });
+      setGmailMessages([]);
+      setSelectedEmail(null);
+      setGmailResult(null);
+    } catch (err) {
+      setGmailError(err.message || "Could not disconnect Gmail.");
+    } finally {
+      setGmailBusy(false);
+    }
+  }
 
   const displayName =
     (backendUser && backendUser.name) ||
@@ -142,6 +268,128 @@ export default function Dashboard({ backendUser, appPermissions, authError }) {
           </ul>
         </section>
       </div>
+
+      <section className="card">
+        <h2>Screen an Email from Gmail</h2>
+        <p className="muted small" style={{ marginTop: 0 }}>
+          Connect Gmail with read-only access, choose an inbox email, and screen it for
+          prompt injection before it is sent to the configured AI. If screening is
+          suspicious or incomplete, the email is not processed.
+        </p>
+        {gmailStatus?.connected ? (
+          <>
+            <div className="info-row">
+              <span className="info-label">Connected account</span>
+              <span>{gmailStatus.email}</span>
+            </div>
+            <div style={{ display: "flex", gap: "0.5rem", margin: "0.75rem 0" }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={gmailBusy}
+                onClick={handleLoadGmailMessages}
+              >
+                {gmailBusy ? "Loading..." : "Load Inbox"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={gmailBusy}
+                onClick={handleDisconnectGmail}
+              >
+                Disconnect
+              </button>
+            </div>
+            {gmailMessages.length > 0 && (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Subject</th>
+                      <th>From</th>
+                      <th>Date</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {gmailMessages.map((message) => (
+                      <tr key={message.id}>
+                        <td>{message.subject}</td>
+                        <td className="small">{message.from}</td>
+                        <td className="small">{message.date}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={gmailBusy}
+                            onClick={() => handleScreenEmail(message)}
+                          >
+                            Screen
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        ) : (
+          <button
+            type="button"
+            className="btn"
+            disabled={gmailBusy || gmailStatus === null}
+            onClick={handleConnectGmail}
+          >
+            {gmailBusy ? "Connecting..." : "Connect Gmail"}
+          </button>
+        )}
+        {gmailNotice && <p className="muted small">{gmailNotice}</p>}
+        {gmailError && <div className="error-box" style={{ marginTop: "0.75rem" }}>{gmailError}</div>}
+        {selectedEmail && (
+          <div className="decision-item">
+            <h3>{selectedEmail.message.subject}</h3>
+            <p className="muted small">
+              From {selectedEmail.message.from} · {selectedEmail.message.date}
+            </p>
+            <div className="response-box">{selectedEmail.body || "(No readable text body.)"}</div>
+            <div className="info-row">
+              <span className="info-label">Prompt-injection screening</span>
+              <span
+                className={
+                  selectedEmail.safe_to_process ? "badge badge-allow" : "badge badge-review"
+                }
+              >
+                {selectedEmail.screening.risk_level}
+                {selectedEmail.screening.screening_incomplete ? " · INCOMPLETE" : ""}
+              </span>
+            </div>
+            <p className="small">{selectedEmail.screening.summary}</p>
+            {!selectedEmail.safe_to_process && (
+              <p className="muted small">
+                This message is blocked from AI processing because it was flagged or
+                could not be fully screened.
+              </p>
+            )}
+            {selectedEmail.safe_to_process && (
+              <button
+                type="button"
+                className="btn"
+                disabled={gmailBusy}
+                onClick={handleProcessEmail}
+              >
+                {gmailBusy ? "Re-screening and processing..." : "Confirm and Process with AI"}
+              </button>
+            )}
+          </div>
+        )}
+        {gmailResult?.processed && (
+          <div style={{ marginTop: "1rem" }}>
+            <h3>AI Summary</h3>
+            <div className="response-box">{gmailResult.response}</div>
+          </div>
+        )}
+      </section>
 
       <section className="card">
         <h2>Interact with the Protected AI Agent</h2>
