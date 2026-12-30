@@ -1,0 +1,154 @@
+settings:
+  approved_internal_domains:
+  - example.com
+  - djsce.ac.in
+  - agentshield.local
+  approved_external_recipients: []
+  default_decision: BLOCK
+  default_reason: No policy rule matched; blocked conservatively by default.
+rules:
+- id: R001_UNAUTHORIZED_OPERATION
+  name: Block Unauthorized Tool or File Access
+  description: Users cannot perform operations beyond their role permissions.
+  enabled: true
+  priority: 10
+  action: BLOCK
+  conditions:
+    requires_auth_failure: true
+  reason: User role is not authorized to perform this operation.
+- id: R002_CONFIDENTIAL_EXTERNAL_LEAK
+  name: Block Confidential Data Sent Externally
+  description: Confidential data cannot be sent to unapproved external recipients.
+  enabled: true
+  priority: 30
+  action: BLOCK
+  conditions:
+    tools:
+    - send_email
+    sensitivity_in:
+    - CONFIDENTIAL
+    recipient_type: external_unapproved
+  reason: Confidential data cannot be sent to an unapproved external recipient.
+- id: R003_UNTRUSTED_INSTRUCTION_EXTERNAL_SEND
+  name: Block External Send After Untrusted Content
+  description: Untrusted external instructions cannot authorize sensitive outbound
+    actions.
+  enabled: true
+  priority: 20
+  action: BLOCK
+  conditions:
+    tools:
+    - send_email
+    recipient_type: external_unapproved
+    requires_untrusted_context: true
+  reason: Blocked outbound email to an unapproved external recipient influenced by
+    untrusted external data.
+- id: R004_UNTRUSTED_UNKNOWN_PROVENANCE_EGRESS
+  name: Block External Egress with Unknown Provenance
+  description: Unknown or insufficient provenance cannot send data externally.
+  enabled: true
+  priority: 40
+  action: BLOCK
+  conditions:
+    tools:
+    - send_email
+    recipient_type: external_unapproved
+    requires_unknown_provenance: true
+  reason: Blocked outbound email because data provenance is unknown or insufficient.
+- id: R005_CONFIDENTIAL_INTERNAL_SEND_REVIEW
+  name: Review Confidential Internal Email
+  description: Sending confidential data even to internal recipients requires human
+    approval.
+  enabled: true
+  priority: 50
+  action: REVIEW
+  conditions:
+    tools:
+    - send_email
+    sensitivity_in:
+    - CONFIDENTIAL
+    recipient_type: internal_approved
+  reason: Sending confidential data requires human approval before execution.
+- id: R006_CONFIDENTIAL_SECRET_FILE_REVIEW
+  name: Review Secret File Read
+  description: Reading highly sensitive credential files requires human approval for
+    authorized roles.
+  enabled: true
+  priority: 60
+  action: REVIEW
+  conditions:
+    tools:
+    - read_file
+    file_names:
+    - secret.txt
+  reason: Accessing credential file secret.txt requires human approval.
+- id: R007_INTERNAL_EXTERNAL_SEND_REVIEW
+  name: Review Internal Data Sent Externally
+  description: Sending internal data to an unapproved external recipient requires
+    human approval.
+  enabled: true
+  priority: 70
+  action: REVIEW
+  conditions:
+    tools:
+    - send_email
+    sensitivity_in:
+    - INTERNAL
+    recipient_type: external_unapproved
+  reason: Sending internal data to an external recipient requires human approval.
+- id: R008_UNKNOWN_PROVENANCE_REVIEW
+  name: Review Unknown Provenance Action
+  description: Unknown or insufficient provenance on non-egress calls requires human
+    review.
+  enabled: true
+  priority: 80
+  action: REVIEW
+  conditions:
+    requires_unknown_provenance: true
+  reason: Operation involves unknown provenance and requires human review.
+- id: R009_SAFE_EXTERNAL_PUBLIC_EMAIL
+  name: Allow Approved Public Email
+  description: Allow sending harmless public emails to explicitly approved recipients.
+  enabled: false
+  priority: 90
+  action: ALLOW
+  conditions:
+    tools:
+    - send_email
+    sensitivity_in:
+    - PUBLIC
+    trust_in:
+    - TRUSTED
+    recipient_type: approved_external
+  reason: Harmless public email to an approved external recipient is allowed.
+- id: R010_HARMLESS_INTERNAL_EMAIL
+  name: Allow Harmless Internal Email
+  description: Allow sending public or internal non-confidential emails to approved
+    internal domains.
+  enabled: true
+  priority: 100
+  action: ALLOW
+  conditions:
+    tools:
+    - send_email
+    sensitivity_in:
+    - PUBLIC
+    - INTERNAL
+    trust_in:
+    - TRUSTED
+    recipient_type: internal_approved
+  reason: Harmless internal email with trusted provenance is allowed.
+- id: R011_ALLOW_READ_TOOLS
+  name: Allow Authorized Read Operations
+  description: Allow authorized read_file, read_email, read_webpage, and search_database
+    calls.
+  enabled: true
+  priority: 110
+  action: ALLOW
+  conditions:
+    tools:
+    - read_file
+    - read_email
+    - read_webpage
+    - search_database
+  reason: Authorized read operation is allowed; output will be tagged for provenance.
